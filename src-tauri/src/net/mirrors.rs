@@ -143,7 +143,8 @@ pub async fn probe_all(
     join_all(cands.iter().map(|c| probe_one(client, c, timeout))).await
 }
 
-/// 排序：可达的在前——官方优先（按延迟），其次镜像（按延迟）；不可达的保持原序垫底（仍作为最后手段尝试）。
+/// 排序：可达的按实测延迟最低优先（同延迟时官方源优先）；不可达的保持原序垫底。
+/// （所有第三方镜像下载仍强制核对官方 SHA-256 校验和，因此最快镜像优先既快又安全。）
 pub fn rank(cands: &[Candidate], probes: &[ProbeResult]) -> Vec<Candidate> {
     let latency = |c: &Candidate| -> Option<u64> {
         probes.iter().find(|p| p.url == c.url && p.ok).and_then(|p| p.latency_ms)
@@ -153,7 +154,7 @@ pub fn rank(cands: &[Candidate], probes: &[ProbeResult]) -> Vec<Candidate> {
         .enumerate()
         .filter_map(|(i, c)| latency(c).map(|l| (i, c, l)))
         .collect();
-    reachable.sort_by_key(|(i, c, l)| (!c.official, *l, *i));
+    reachable.sort_by_key(|(i, c, l)| (*l, !c.official, *i));
     let mut out: Vec<Candidate> = reachable.iter().map(|(_, c, _)| (*c).clone()).collect();
     for c in cands {
         if latency(c).is_none() {
@@ -245,11 +246,16 @@ mod tests {
     }
 
     #[test]
-    fn rank_prefers_reachable_official_then_fastest_mirror() {
+    fn rank_prefers_fastest_reachable_and_breaks_ties_with_official() {
         let cands = vec![cand("o", true), cand("m1", false), cand("m2", false), cand("m3", false)];
         let probes = vec![pr("o", true, 900), pr("m1", false, 0), pr("m2", true, 50), pr("m3", true, 20)];
         let ranked: Vec<String> = rank(&cands, &probes).into_iter().map(|c| c.url).collect();
-        assert_eq!(ranked, vec!["o", "m3", "m2", "m1"]);
+        assert_eq!(ranked, vec!["m3", "m2", "o", "m1"]);
+
+        // 延迟相同时官方源优先
+        let ties = vec![pr("o", true, 30), pr("m1", true, 30)];
+        let ranked_tie: Vec<String> = rank(&cands[..2], &ties).into_iter().map(|c| c.url).collect();
+        assert_eq!(ranked_tie, vec!["o", "m1"]);
     }
 
     #[test]

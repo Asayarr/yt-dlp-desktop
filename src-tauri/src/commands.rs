@@ -1,5 +1,5 @@
 use crate::config::Settings;
-use crate::env::install::{install_ffmpeg, install_js, install_ytdlp, InstallResult};
+use crate::env::install::{import_local_path, install_ffmpeg, install_js, install_ytdlp, InstallResult};
 use crate::env::installer::{InstallCtx, InstallEvent};
 use crate::env::jsruntime::JsKind;
 use crate::env::{resolve_run_env, EnvReport};
@@ -170,6 +170,25 @@ pub fn env_cancel_install(state: State<'_, AppState>, component: String) {
     if let Some(c) = state.installs.lock().unwrap().get(&component) {
         c.cancel();
     }
+}
+
+/// 弹出文件选择框，从本地已下载的 `.zip` 或 `.exe` 导入安装组件（若用户取消选择则返回 Ok(None)）。
+#[tauri::command]
+pub async fn env_import_local(app: AppHandle, component: String) -> Result<Option<InstallResult>> {
+    let comp = component.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dlg = app.dialog().file();
+        dlg = match comp.as_str() {
+            "ytdlp" => dlg.add_filter("yt-dlp.exe", &["exe"]),
+            _ => dlg.add_filter("Archive or Executable (.zip, .exe)", &["zip", "exe"]),
+        };
+        dlg.blocking_pick_file().and_then(|f| f.into_path().ok())
+    })
+    .await
+    .map_err(|e| AppError::new("join", e.to_string()))?;
+
+    let Some(path) = picked else { return Ok(None) };
+    import_local_path(&component, &path).await.map(Some)
 }
 
 #[derive(Serialize)]

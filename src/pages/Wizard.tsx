@@ -19,8 +19,10 @@ export function WizardPage() {
   const refreshEnv = useAppStore((s) => s.refreshEnv);
   const refreshFirefox = useAppStore((s) => s.refreshFirefox);
   const installComponent = useAppStore((s) => s.installComponent);
+  const importLocalComponent = useAppStore((s) => s.importLocalComponent);
   const cancelInstall = useAppStore((s) => s.cancelInstall);
   const runSelfTest = useAppStore((s) => s.runSelfTest);
+  const showToast = useAppStore((s) => s.showToast);
 
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [pollingLogin, setPollingLogin] = useState(false);
@@ -137,19 +139,38 @@ export function WizardPage() {
               <button className="btn btn-sm" onClick={() => void cancelInstall(comp)}>
                 {t("wizard.cancel")}
               </button>
-            ) : !status?.installed ? (
-              <button className="btn btn-primary btn-sm" onClick={() => void doInstall(comp)}>
-                {t("wizard.install")}
-              </button>
-            ) : status.origin === "system" && comp === "ytdlp" ? (
-              <button className="btn btn-sm" onClick={() => void doInstall("ytdlp")}>
-                {t("wizard.reinstall")}
-              </button>
-            ) : comp === "jsruntime" && !hasManagedDeno ? (
-              <button className="btn btn-sm" onClick={() => void doInstall("jsruntime", "deno")}>
-                {t("wizard.switchInstallDeno")}
-              </button>
-            ) : null}
+            ) : (
+              <>
+                {!status?.installed ? (
+                  <button className="btn btn-primary btn-sm" onClick={() => void doInstall(comp)}>
+                    {t("wizard.install")}
+                  </button>
+                ) : status.origin === "system" && comp === "ytdlp" ? (
+                  <button className="btn btn-sm" onClick={() => void doInstall("ytdlp")}>
+                    {t("wizard.reinstall")}
+                  </button>
+                ) : comp === "jsruntime" && !hasManagedDeno ? (
+                  <button className="btn btn-sm" onClick={() => void doInstall("jsruntime", "deno")}>
+                    {t("wizard.switchInstallDeno")}
+                  </button>
+                ) : null}
+                {status?.origin !== "managed" && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setErrMsg(null);
+                      void importLocalComponent(comp)
+                        .then((ok) => {
+                          if (ok) showToast(t("wizard.importedToast"));
+                        })
+                        .catch((e) => setErrMsg(`[${asAppError(e).code}] ${asAppError(e).message}`));
+                    }}
+                  >
+                    {t("wizard.importLocal")}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
         {busy && renderProgress(ev)}

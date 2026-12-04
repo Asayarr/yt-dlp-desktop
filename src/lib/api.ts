@@ -91,6 +91,10 @@ export const api = {
   async envCancelInstall(component: string): Promise<void> {
     if (isTauri()) await invoke("env_cancel_install", { component });
   },
+  async envImportLocal(component: string): Promise<InstallResult | null> {
+    if (isTauri()) return invoke<InstallResult | null>("env_import_local", { component });
+    return api.envInstall(component);
+  },
   async mirrorsTest(): Promise<MirrorGroup[]> {
     if (isTauri()) return invoke<MirrorGroup[]>("mirrors_test");
     return [

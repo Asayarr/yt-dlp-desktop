@@ -27,6 +27,8 @@
     "originManaged": "受管组件",
     "originSystem": "系统环境",
     "install": "一键安装",
+    "importLocal": "手动导入(.zip/.exe)",
+    "importedToast": "本地组件导入成功",
     "reinstall": "安装受管版",
     "switchInstallDeno": "加装受管 Deno（沙箱更安全）",
     "cancel": "取消",

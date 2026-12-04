@@ -27,6 +27,8 @@
     "originManaged": "Managed",
     "originSystem": "System PATH",
     "install": "Install",
+    "importLocal": "Import Local (.zip/.exe)",
+    "importedToast": "Local component imported",
     "reinstall": "Install Managed",
     "switchInstallDeno": "Install Managed Deno (Sandboxed)",
     "cancel": "Cancel",

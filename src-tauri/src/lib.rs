@@ -27,6 +27,7 @@ pub fn run() {
             commands::env_scan,
             commands::env_install,
             commands::env_cancel_install,
+            commands::env_import_local,
             commands::mirrors_test,
             commands::ytdlp_check_update,
             commands::env_selftest,

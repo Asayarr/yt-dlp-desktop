@@ -36,6 +36,7 @@ interface AppStore {
   refreshFirefox: () => Promise<FirefoxStatus>;
   saveSettings: (next: Settings) => Promise<void>;
   installComponent: (component: string, allowUnverified?: boolean, jsKind?: "deno" | "node") => Promise<void>;
+  importLocalComponent: (component: string) => Promise<boolean>;
   cancelInstall: (component: string) => Promise<void>;
   runSelfTest: () => Promise<void>;
   upsertTask: (view: TaskView) => void;
@@ -121,6 +122,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async cancelInstall(component) {
     await api.envCancelInstall(component);
+  },
+
+  async importLocalComponent(component) {
+    const res = await api.envImportLocal(component);
+    if (!res) return false;
+    const env = await api.envScan();
+    set({ env });
+    return true;
   },
 
   async runSelfTest() {

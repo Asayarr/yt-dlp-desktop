@@ -128,6 +128,8 @@ pub fn download_args(
     a.extend([
         "--newline".into(),
         "--no-playlist".into(),
+        "-N".into(),
+        "4".into(),
         "--progress-template".into(),
         DL_TEMPLATE.into(),
         "--progress-template".into(),

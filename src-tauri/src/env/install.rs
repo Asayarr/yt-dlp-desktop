@@ -139,3 +139,110 @@ pub async fn install_js(ctx: &InstallCtx<'_>, kind: JsKind) -> Result<InstallRes
     done(ctx, id);
     Ok(result(id, &fetched))
 }
+
+fn copy_overwrite(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let tmp = dst.with_extension("exe.tmp");
+    std::fs::copy(src, &tmp)?;
+    replace_file(&tmp, dst)
+}
+
+/// 从用户手动选择的本地 `.zip` 压缩包或 `.exe` 可执行文件安装受管组件（解决弱网下用户自行用浏览器/下载器下好文件后的导入需求）。
+pub async fn import_local_path(component: &str, picked: &Path) -> Result<InstallResult> {
+    if !picked.is_file() {
+        return Err(AppError::new("not_found", format!("file not found: {}", picked.display())));
+    }
+    let ext = picked
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let src_label = picked.to_string_lossy().into_owned();
+
+    match component {
+        "ytdlp" => {
+            if ext != "exe" {
+                return Err(AppError::new("bad_file", "please select yt-dlp.exe"));
+            }
+            let target = paths::ytdlp_exe();
+            copy_overwrite(picked, &target)?;
+            if let Err(e) = ytdlp::version_of(&target).await {
+                let _ = std::fs::remove_file(&target);
+                return Err(AppError::new("verify_failed", format!("selected file is not a valid yt-dlp.exe: {}", e.message)));
+            }
+        }
+        "ffmpeg" => {
+            let dest = paths::ffmpeg_dir();
+            if ext == "zip" {
+                let zip = picked.to_path_buf();
+                let d2 = dest.clone();
+                tokio::task::spawn_blocking(move || extract_named(&zip, &d2, &["ffmpeg.exe", "ffprobe.exe"]))
+                    .await
+                    .map_err(|e| AppError::new("join", e.to_string()))??;
+            } else if ext == "exe" {
+                let parent = picked
+                    .parent()
+                    .ok_or_else(|| AppError::new("bad_file", "invalid directory"))?;
+                let ff = parent.join("ffmpeg.exe");
+                let fp = parent.join("ffprobe.exe");
+                if !ff.is_file() || !fp.is_file() {
+                    return Err(AppError::new(
+                        "bad_file",
+                        "both ffmpeg.exe and ffprobe.exe must exist in the same folder",
+                    ));
+                }
+                copy_overwrite(&ff, &dest.join("ffmpeg.exe"))?;
+                copy_overwrite(&fp, &dest.join("ffprobe.exe"))?;
+            } else {
+                return Err(AppError::new("bad_file", "please select an ffmpeg .zip archive or ffmpeg.exe"));
+            }
+            let st = ffmpeg::detect().await;
+            if !st.installed || st.origin.as_deref() != Some("managed") {
+                return Err(AppError::new("verify_failed", "imported ffmpeg failed verification"));
+            }
+        }
+        "jsruntime" => {
+            if ext == "zip" {
+                let zip = picked.to_path_buf();
+                let deno_dest = paths::deno_dir();
+                let tried_deno = tokio::task::spawn_blocking(move || extract_named(&zip, &deno_dest, &["deno.exe"]))
+                    .await
+                    .map_err(|e| AppError::new("join", e.to_string()))?;
+                if tried_deno.is_err() {
+                    let zip2 = picked.to_path_buf();
+                    let node_dest = paths::node_dir();
+                    tokio::task::spawn_blocking(move || extract_named(&zip2, &node_dest, &["node.exe"]))
+                        .await
+                        .map_err(|e| AppError::new("join", e.to_string()))??;
+                }
+            } else if ext == "exe" {
+                let fname = picked
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if fname.contains("node") {
+                    copy_overwrite(picked, &paths::node_dir().join("node.exe"))?;
+                } else {
+                    copy_overwrite(picked, &paths::deno_dir().join("deno.exe"))?;
+                }
+            } else {
+                return Err(AppError::new("bad_file", "please select a Deno/Node .zip archive or deno.exe / node.exe"));
+            }
+            let found = jsruntime::detect_all().await;
+            if !found.iter().any(|r| r.origin == "managed" && r.supported) {
+                return Err(AppError::new("verify_failed", "imported JavaScript runtime is invalid or too old"));
+            }
+        }
+        other => return Err(AppError::new("unknown_component", format!("unknown component: {other}"))),
+    }
+
+    Ok(InstallResult {
+        component: component.into(),
+        source: src_label,
+        official_source: false,
+        verified: false,
+    })
+}
