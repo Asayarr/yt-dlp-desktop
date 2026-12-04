@@ -95,7 +95,7 @@
     "quality": "清晰度选择",
     "bestQuality": "最佳可用画质（最高 {{max}}p）",
     "bestAuto": "最佳可用画质（自动）",
-    "heightOption": "最高 {{h}}p（MP4/MKV）",
+    "heightOption": "最高 {{h}}p（MP4）",
     "audioFormat": "音频格式",
     "addToQueue": "加入下载队列",
     "addedToast": "已加入下载队列（{{count}} 个任务）",

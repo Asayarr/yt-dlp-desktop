@@ -145,7 +145,14 @@ pub fn download_args(
                 Some(h) => format!("bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"),
                 None => "bv*+ba/b".to_string(),
             };
-            a.extend(["-f".into(), sel, "--merge-output-format".into(), "mp4/mkv".into()]);
+            a.extend([
+                "-f".into(),
+                sel,
+                "-S".into(),
+                "res,ext:mp4:m4a".into(),
+                "--merge-output-format".into(),
+                "mp4".into(),
+            ]);
         }
         Mode::Audio => {
             a.extend([
@@ -260,7 +267,8 @@ mod tests {
         let req = DownloadRequest { url: "https://a.com/v".into(), mode: Mode::Video, height: Some(720), audio_format: None };
         let a = download_args(&RunEnv::default(), None, &req, Path::new("C:\\out")).unwrap();
         assert_eq!(a[pos(&a, "-f") + 1], "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b");
-        assert_eq!(a[pos(&a, "--merge-output-format") + 1], "mp4/mkv");
+        assert_eq!(a[pos(&a, "-S") + 1], "res,ext:mp4:m4a");
+        assert_eq!(a[pos(&a, "--merge-output-format") + 1], "mp4");
         assert_eq!(a[pos(&a, "-P") + 1], "C:\\out");
         let best = DownloadRequest { height: None, ..req };
         let a = download_args(&RunEnv::default(), None, &best, Path::new("C:\\out")).unwrap();

@@ -59,7 +59,7 @@ describe("App workflow (mock backend)", () => {
     fireEvent.click(screen.getByRole("button", { name: "解析单集" }));
 
     expect(await screen.findByText("Sample 4K Showcase Video")).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "最高 2160p（MP4/MKV）" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "最高 2160p（MP4）" })).toBeInTheDocument();
 
     // 2. 展开播放列表
     fireEvent.change(input, {

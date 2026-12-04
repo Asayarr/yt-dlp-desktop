@@ -1,6 +1,6 @@
 [package]
 name = "yt-dlp-desktop"
-version = "0.2.3"
+version = "0.2.4"
 description = "A desktop GUI for yt-dlp with one-click environment setup (vibe coding project)"
 authors = ["Asayarr"]
 license = "MIT"

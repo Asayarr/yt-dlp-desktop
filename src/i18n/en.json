@@ -95,7 +95,7 @@
     "quality": "Video Quality",
     "bestQuality": "Best Available (up to {{max}}p)",
     "bestAuto": "Best Available (Auto)",
-    "heightOption": "Up to {{h}}p (MP4/MKV)",
+    "heightOption": "Up to {{h}}p (MP4)",
     "audioFormat": "Audio Format",
     "addToQueue": "Add to Queue",
     "addedToast": "Added to download queue ({{count}})",
