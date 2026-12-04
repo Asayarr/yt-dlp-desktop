@@ -369,7 +369,8 @@ impl Queue {
             let q = self.clone();
             let run = self.run.clone();
             let refresh = self.refresh.clone();
-            tokio::spawn(async move {
+            // 注意：不能用 tokio::spawn —— Tauri 的同步命令不在 tokio 运行时上下文里，会 panic（发布版即闪退）。
+            tauri::async_runtime::spawn(async move {
                 if need_refresh {
                     match refresh(cancel.clone()).await {
                         Ok(()) => {
@@ -598,6 +599,25 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("task {id} never reached {s:?}; now: {:?}", q.list());
+    }
+
+    /// 回归测试：Tauri 的同步命令（enqueue_batch / queue_retry / set_settings）运行在
+    /// **没有 tokio 运行时上下文**的线程里，入队不能因此 panic（发布版 panic=abort 会直接闪退）。
+    #[test]
+    fn enqueue_from_plain_thread_without_tokio_context_does_not_panic() {
+        let h = harness(2);
+        let q = h.q.clone();
+        let id = std::thread::spawn(move || q.enqueue(job("https://a/ok")))
+            .join()
+            .expect("enqueue must not panic outside a tokio runtime");
+        // 任务应能在 Tauri 自带的异步运行时上跑完
+        for _ in 0..300 {
+            if h.q.list().iter().any(|v| v.id == id && v.state == TaskState::Done) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("task never completed: {:?}", h.q.list());
     }
 
     #[tokio::test]
