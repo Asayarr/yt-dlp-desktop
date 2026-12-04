@@ -1,0 +1,45 @@
+{
+  "ytdlp": [
+    {
+      "name": "official",
+      "archive": "yt-dlp.exe",
+      "urls": ["https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"],
+      "extra_urls": [],
+      "checksum_urls": ["https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"]
+    }
+  ],
+  "ffmpeg": [
+    {
+      "name": "yt-dlp-builds",
+      "archive": "ffmpeg-master-latest-win64-gpl.zip",
+      "urls": ["https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"],
+      "extra_urls": [],
+      "checksum_urls": ["https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/checksums.sha256"]
+    },
+    {
+      "name": "gyan",
+      "archive": "ffmpeg-release-essentials.zip",
+      "urls": ["https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"],
+      "extra_urls": [],
+      "checksum_urls": ["https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"]
+    }
+  ],
+  "deno": [
+    {
+      "name": "official",
+      "archive": "deno-x86_64-pc-windows-msvc.zip",
+      "urls": ["https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"],
+      "extra_urls": ["https://registry.npmmirror.com/-/binary/deno/{ver}/deno-x86_64-pc-windows-msvc.zip"],
+      "checksum_urls": ["https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip.sha256sum"]
+    }
+  ],
+  "node": [
+    {
+      "name": "official",
+      "archive": "node-{ver}-win-x64.zip",
+      "urls": ["https://nodejs.org/dist/{ver}/node-{ver}-win-x64.zip"],
+      "extra_urls": ["https://registry.npmmirror.com/-/binary/node/{ver}/node-{ver}-win-x64.zip"],
+      "checksum_urls": ["https://nodejs.org/dist/{ver}/SHASUMS256.txt"]
+    }
+  ]
+}
