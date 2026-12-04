@@ -43,6 +43,12 @@ pub struct Settings {
     pub proxy: ProxyConfig,
     /// 下载 / 解析时是否使用 Firefox 的登录 cookie
     pub use_cookies: bool,
+    /// 是否开启“每批下载前自动用 Firefox 打开 YouTube 刷新 Cookie”（防轮换作废/403）
+    pub cookie_batch_refresh: bool,
+    /// 每批下载个数（默认 3，范围 1..=10）
+    pub cookie_batch_size: u8,
+    /// 每次打开 YouTube 等待 Cookie 刷新的秒数（默认 8，范围 4..=25）
+    pub cookie_refresh_wait_secs: u8,
     /// Firefox profile 目录（绝对路径）；None 表示自动选择默认 profile
     pub firefox_profile: Option<String>,
     pub js_runtime: JsRuntimePref,
@@ -58,6 +64,9 @@ impl Default for Settings {
             concurrency: 2,
             proxy: ProxyConfig::default(),
             use_cookies: true,
+            cookie_batch_refresh: true,
+            cookie_batch_size: 3,
+            cookie_refresh_wait_secs: 8,
             firefox_profile: None,
             js_runtime: JsRuntimePref::Auto,
             github_proxies: vec!["https://gh-proxy.com/".into(), "https://ghfast.top/".into()],
@@ -93,6 +102,8 @@ impl Settings {
     /// 规范化来自前端的输入。
     pub fn sanitize(mut self) -> Self {
         self.concurrency = self.concurrency.clamp(1, 6);
+        self.cookie_batch_size = self.cookie_batch_size.clamp(1, 10);
+        self.cookie_refresh_wait_secs = self.cookie_refresh_wait_secs.clamp(4, 25);
         if self.language != "en" {
             self.language = "zh-CN".into();
         }
@@ -116,6 +127,9 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.proxy.mode, ProxyMode::System);
         assert!(s.use_cookies);
+        assert!(s.cookie_batch_refresh);
+        assert_eq!(s.cookie_batch_size, 3);
+        assert_eq!(s.cookie_refresh_wait_secs, 8);
         assert_eq!(s.concurrency, 2);
         assert!(!s.github_proxies.is_empty());
     }
@@ -131,10 +145,14 @@ mod tests {
     fn sanitize_clamps_and_normalizes() {
         let mut s = Settings::default();
         s.concurrency = 99;
+        s.cookie_batch_size = 0;
+        s.cookie_refresh_wait_secs = 99;
         s.language = "xx".into();
         s.github_proxies = vec![" https://a.example ".into(), "ftp://bad".into(), "".into()];
         let s = s.sanitize();
         assert_eq!(s.concurrency, 6);
+        assert_eq!(s.cookie_batch_size, 1);
+        assert_eq!(s.cookie_refresh_wait_secs, 25);
         assert_eq!(s.language, "zh-CN");
         assert_eq!(s.github_proxies, vec!["https://a.example/".to_string()]);
     }

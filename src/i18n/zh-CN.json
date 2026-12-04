@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "yt-dlp-desktop",
-    "subtitle": "基于 yt-dlp 的桌面视频下载工具 · 一键环境配置",
+    "subtitle": "基于 yt-dlp 的桌面视频下载工具 · 一键环境与防失效护航",
     "nav": {
       "wizard": "环境向导",
       "download": "解析下载",
@@ -30,7 +30,7 @@
     "reinstall": "安装受管版",
     "switchInstallDeno": "加装受管 Deno（沙箱更安全）",
     "cancel": "取消",
-    "cookieRisk": "账号安全提示：Google 可能会对携带登录 Cookie 的高频自动下载做风控限制。强烈建议在 Firefox 中登录「小号 / 备用账号」，或仅在下载会员/年龄限制/人机验证视频时开启 Cookie。本软件仅在本地检测登录状态，绝不读取、保存或上传任何 Cookie 内容。",
+    "cookieRisk": "防轮换与账号安全指南：YouTube 会在连续请求后轮换会话 Cookie，导致旧快照报“cookies 已失效 / 403 / 机器人验证”。本软件已默认开启「每批 3 个 + 批前自动用 Firefox 打开 YouTube 刷新 Cookie + 串行护航」。实战建议：固定使用同一个稳定的备用账号保持登录，切勿频繁切换账号（频繁换号反而更容易被 Google 判定为异常风控）。本软件仅在本地检测登录状态，绝不读取、保存或上传任何 Cookie 内容。",
     "cards": {
       "ytdlp": {
         "title": "yt-dlp 核心引擎",
@@ -48,7 +48,7 @@
       },
       "firefox": {
         "title": "Mozilla Firefox 浏览器",
-        "desc": "为 YouTube 提供登录态 Cookie（规避“请登录以确认不是机器人”及下载受限视频）。",
+        "desc": "为 YouTube 提供登录态 Cookie，并在每批下载前自动访问一次 YouTube 刷新会话。",
         "downloadBtn": "前往下载 Firefox"
       },
       "ytlogin": {
@@ -59,7 +59,7 @@
         "locked": "Firefox Cookie 数据库正被占用，请先关闭或稍后重检",
         "noProfile": "未找到 Firefox 配置文件（请先启动一次 Firefox）",
         "loginBtn": "用 Firefox 打开 YouTube 登录",
-        "polling": "等待登录完成（每 3 秒自动重检，登录成功后若数据库被锁可稍等或关闭 Firefox 刷新）...",
+        "polling": "等待登录完成（每 3 秒自动重检，登录成功后建议关闭 Firefox 以便下载时静默托管刷新）...",
         "stopPolling": "停止自动重检",
         "skipHint": "也可在「设置」中关闭“使用 Firefox Cookie”（仅限无需登录的公开视频）。"
       }
@@ -76,11 +76,18 @@
   },
   "download": {
     "heading": "解析与下载",
-    "urlPlaceholder": "粘贴视频链接（如 https://www.youtube.com/watch?v=...）",
+    "urlPlaceholder": "粘贴单个视频链接、播放列表链接，或多行批量链接（每行一条 http/https）",
     "paste": "粘贴",
-    "parse": "解析链接",
+    "parse": "解析单集",
     "parsing": "正在解析视频信息...",
+    "expandPlaylist": "展开播放列表",
+    "expandingPlaylist": "正在展开播放列表...",
     "quickDownload": "直接最佳画质下载",
+    "batchDetected": "已识别 {{count}} 条视频链接（将按分批护航策略加入队列）",
+    "batchEnqueue": "批量加入队列（{{count}} 个）",
+    "playlistTitle": "播放列表：{{title}}（共 {{total}} 个，已选 {{selected}} 个）",
+    "selectAll": "全选",
+    "selectNone": "全不选",
     "modeVideo": "视频（自动合并音频）",
     "modeAudio": "仅音频提取",
     "quality": "清晰度选择",
@@ -89,19 +96,26 @@
     "heightOption": "最高 {{h}}p（MP4/MKV）",
     "audioFormat": "音频格式",
     "addToQueue": "加入下载队列",
-    "addedToast": "已加入下载队列",
+    "addedToast": "已加入下载队列（{{count}} 个任务）",
     "suspiciousN": "当前仅解析到 ≤360p 画质，可能是 YouTube 的 n 签名挑战未解开。请前往「环境向导」安装/检查 Deno 或 Node 运行时。",
     "uploader": "作者",
     "duration": "时长",
+    "cookieGuardBadge": "Firefox Cookie 护航已开启 · 每批 {{size}} 个自动刷新",
     "cookieActive": "已启用 Firefox Cookie",
     "cookieOff": "未使用 Cookie"
   },
   "queue": {
     "heading": "下载队列",
-    "empty": "队列为空，去「解析下载」添加视频吧。",
+    "empty": "队列为空，去「解析下载」添加视频或播放列表吧。",
     "clearFinished": "清理已结束任务",
+    "guardNotice": "Cookie 分批护航生效中：每批下载 {{size}} 个前自动让 Firefox 访问一次 YouTube 刷新 Cookie（每次等待 {{wait}} 秒），批内串行执行防止会话轮换作废。",
+    "refreshNow": "立即刷新 Cookie",
+    "refreshingNow": "正在通过 Firefox 刷新...",
+    "refreshedToast": "Firefox YouTube Cookie 刷新完成",
+    "autoRetriedBadge": "已自动刷新重试",
     "state": {
       "queued": "排队中",
+      "refreshing_cookies": "正在刷新 Cookie...",
       "running": "下载中",
       "processing": "合并/转码中",
       "done": "已完成",
@@ -115,20 +129,24 @@
     "reveal": "打开所在文件夹"
   },
   "errors": {
-    "login_required": "该视频需要登录或触发了人机验证。请在 Firefox 中登录 YouTube 并开启 Cookie。",
+    "cookie_expired": "YouTube 会话 Cookie 已轮换失效。系统在分批护航下会自动刷新重试；若仍失败请检查 Firefox 中的 YouTube 登录状态。",
+    "forbidden_403": "遇到 HTTP 403 拒绝访问（通常紧随 Cookie 轮换失效出现）。可点击右侧立即通过 Firefox 刷新 Cookie 后重试。",
+    "login_required": "该视频需要登录或触发了人机验证。请在 Firefox 中保持固定账号登录 YouTube 并开启 Cookie。",
     "n_challenge": "YouTube 签名/n 挑战解析失败，或未检测到受支持的 JS 运行时。",
     "ffmpeg_missing": "缺少 FFmpeg，无法合并音视频或转换音频格式。",
-    "cookie_access": "无法读取 Firefox Cookie 数据库（Windows 下 Firefox 运行时可能锁库，请完全关闭 Firefox 后重试）。",
+    "cookie_access": "无法读取 Firefox Cookie 数据库（Windows 下运行中的 Firefox 可能锁库，建议关闭 Firefox 让本软件最小化静默托管刷新）。",
     "geo": "该视频受地区限制，当前网络节点所在地区不可观看。",
     "network": "网络连接失败或超时，请检查代理设置或网络连接。",
-    "rate_limited": "请求过于频繁（HTTP 429），请稍后再试或更换网络/账号。",
+    "rate_limited": "请求过于频繁（HTTP 429），请稍后再试；建议不要频繁切换账号。",
     "unavailable": "视频不存在、已删除或设为私享。",
+    "empty_playlist": "播放列表中未找到可下载的公开视频条目。",
     "bad_url": "请输入合法的 http:// 或 https:// 视频链接。",
     "no_ytdlp": "尚未安装 yt-dlp，请先在「环境向导」中一键安装。",
     "unknown": "执行失败，请展开查看详细错误日志。",
     "fixWizard": "前往环境向导修复",
     "fixSettings": "前往设置检查代理/Cookie",
     "fixLogin": "打开 Firefox 登录 YouTube",
+    "fixRefreshCookie": "立即刷新 Cookie",
     "showRaw": "查看原始日志"
   },
   "settings": {
@@ -140,13 +158,16 @@
     "downloadDir": "下载保存目录",
     "downloadDirPlaceholder": "留空则使用系统默认「下载」文件夹",
     "browse": "浏览...",
-    "concurrency": "同时下载任务数（1–6）",
+    "concurrency": "常规并发任务数（1–6，开启 Cookie 分批护航时自动串行 = 1）",
     "jsPref": "JavaScript 运行时偏好",
     "jsAuto": "自动选择（优先受管 Deno，其次系统 Deno / Node）",
     "jsDeno": "仅使用 Deno",
     "jsNode": "仅使用 Node.js",
-    "cookieSection": "Firefox 登录 Cookie",
-    "useCookies": "解析与下载时携带 Firefox 的登录 Cookie",
+    "cookieSection": "Firefox 登录 Cookie 与防轮换分批护航",
+    "useCookies": "解析与下载时携带 Firefox 的登录 Cookie（建议固定同一账号，不要频繁换号）",
+    "batchRefresh": "每批下载开始前自动让 Firefox 打开一次 YouTube 刷新 Cookie（防连续请求后 Cookie 作废 / 403）",
+    "batchSize": "每批下载视频个数（推荐 3）",
+    "refreshWait": "Firefox 刷新等待秒数（推荐 8 秒）",
     "profileLabel": "Firefox 配置文件（Profile）",
     "profileAuto": "自动选择默认 Profile",
     "proxySection": "网络代理（同时作用于组件下载与 yt-dlp）",

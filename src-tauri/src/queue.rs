@@ -1,8 +1,9 @@
-//! 下载队列：并发数可配、取消、失败重试、清理。运行器通过 `RunFn` 注入，便于在测试里替换。
+//! 下载队列：支持常规并发，以及针对 YouTube Cookie 轮换问题的「每批 N 个 + 批前自动用 Firefox 刷新 Cookie + 串行执行 + 失效自动自愈重试 1 次」。
 
 use crate::error::Result;
 use crate::net::download::CancelToken;
 use crate::ytdlp::args::DownloadRequest;
+use crate::ytdlp::errors::ErrorKind;
 use crate::ytdlp::progress::Event;
 use crate::ytdlp::runner::DlDone;
 use serde::Serialize;
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Queued,
+    /// 本批开始前（或自愈重试前）正在通过 Firefox 打开 YouTube 刷新 Cookie
+    RefreshingCookies,
     Running,
     /// 下载完成后的合并 / 转码 / 移动文件
     Processing,
@@ -26,10 +29,24 @@ pub enum TaskState {
 
 impl TaskState {
     fn is_active(self) -> bool {
-        matches!(self, TaskState::Running | TaskState::Processing)
+        matches!(self, TaskState::RefreshingCookies | TaskState::Running | TaskState::Processing)
     }
     fn is_finished(self) -> bool {
         matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BatchPolicy {
+    /// 是否启用“分批串行 + 批前 Firefox 刷新 Cookie + 失效自动重试 1 次”
+    pub enabled: bool,
+    /// 每批下载个数（默认 3）
+    pub batch_size: usize,
+}
+
+impl Default for BatchPolicy {
+    fn default() -> Self {
+        Self { enabled: false, batch_size: 3 }
     }
 }
 
@@ -58,11 +75,15 @@ pub struct TaskView {
     pub filepath: Option<String>,
     pub error_kind: Option<String>,
     pub error: Option<String>,
+    /// 是否已触发过一次“自动刷新 Cookie 并重试”
+    pub auto_retried: bool,
 }
 
 pub type RunFuture = Pin<Box<dyn Future<Output = Result<DlDone>> + Send>>;
+pub type RefreshFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub type EventFn = Arc<dyn Fn(Event) + Send + Sync>;
 pub type RunFn = Arc<dyn Fn(DownloadRequest, CancelToken, Arc<AtomicU32>, EventFn) -> RunFuture + Send + Sync>;
+pub type RefreshFn = Arc<dyn Fn(CancelToken) -> RefreshFuture + Send + Sync>;
 pub type SinkFn = Arc<dyn Fn(TaskView) + Send + Sync>;
 
 struct Task {
@@ -77,20 +98,51 @@ struct Inner {
     tasks: Vec<Task>,
     next_id: u64,
     max_concurrent: usize,
+    policy: BatchPolicy,
+    /// 当前批次已消耗的任务配额
+    batch_used: usize,
+    /// 开启分批策略后是否至少完成过一次刷新
+    has_refreshed_once: bool,
+    /// 下一个任务启动前是否强制刷新一次 Cookie
+    force_refresh: bool,
 }
 
 #[derive(Clone)]
 pub struct Queue {
     inner: Arc<Mutex<Inner>>,
     run: RunFn,
+    refresh: RefreshFn,
     sink: SinkFn,
+}
+
+pub fn noop_refresh() -> RefreshFn {
+    Arc::new(|_cancel| Box::pin(async { Ok(()) }))
 }
 
 impl Queue {
     pub fn new(run: RunFn, sink: SinkFn, max_concurrent: usize) -> Self {
+        Self::with_policy(run, noop_refresh(), sink, max_concurrent, BatchPolicy::default())
+    }
+
+    pub fn with_policy(
+        run: RunFn,
+        refresh: RefreshFn,
+        sink: SinkFn,
+        max_concurrent: usize,
+        policy: BatchPolicy,
+    ) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Inner { tasks: vec![], next_id: 1, max_concurrent: max_concurrent.max(1) })),
+            inner: Arc::new(Mutex::new(Inner {
+                tasks: vec![],
+                next_id: 1,
+                max_concurrent: max_concurrent.clamp(1, 6),
+                policy: BatchPolicy { enabled: policy.enabled, batch_size: policy.batch_size.clamp(1, 10) },
+                batch_used: 0,
+                has_refreshed_once: false,
+                force_refresh: false,
+            })),
             run,
+            refresh,
             sink,
         }
     }
@@ -100,44 +152,76 @@ impl Queue {
         self.pump();
     }
 
+    pub fn set_policy(&self, policy: BatchPolicy) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            let normalized = BatchPolicy { enabled: policy.enabled, batch_size: policy.batch_size.clamp(1, 10) };
+            if !g.policy.enabled && normalized.enabled {
+                g.has_refreshed_once = false;
+                g.batch_used = 0;
+            }
+            g.policy = normalized;
+        }
+        self.pump();
+    }
+
+    /// 手动刷新完 Cookie 后可重置当前批次配额。
+    pub fn mark_refreshed_now(&self) {
+        let mut g = self.inner.lock().unwrap();
+        g.has_refreshed_once = true;
+        g.force_refresh = false;
+        g.batch_used = 0;
+    }
+
     pub fn list(&self) -> Vec<TaskView> {
         self.inner.lock().unwrap().tasks.iter().map(|t| t.view.clone()).collect()
     }
 
     pub fn enqueue(&self, job: Job) -> u64 {
-        let view;
-        let id;
+        self.enqueue_many(vec![job])[0]
+    }
+
+    pub fn enqueue_many(&self, jobs: Vec<Job>) -> Vec<u64> {
+        let mut ids = Vec::with_capacity(jobs.len());
+        let mut views = Vec::with_capacity(jobs.len());
         {
             let mut g = self.inner.lock().unwrap();
-            id = g.next_id;
-            g.next_id += 1;
-            view = TaskView {
-                id,
-                url: job.req.url.clone(),
-                title: job.title,
-                thumbnail: job.thumbnail,
-                label: job.label,
-                state: TaskState::Queued,
-                percent: 0.0,
-                downloaded: 0,
-                total: None,
-                speed_bps: None,
-                eta_secs: None,
-                filepath: None,
-                error_kind: None,
-                error: None,
-            };
-            g.tasks.push(Task {
-                view: view.clone(),
-                req: job.req,
-                cancel: CancelToken::new(),
-                pid: Arc::new(AtomicU32::new(0)),
-                last_emit: Instant::now() - Duration::from_secs(1),
-            });
+            for job in jobs {
+                let id = g.next_id;
+                g.next_id += 1;
+                let view = TaskView {
+                    id,
+                    url: job.req.url.clone(),
+                    title: job.title,
+                    thumbnail: job.thumbnail,
+                    label: job.label,
+                    state: TaskState::Queued,
+                    percent: 0.0,
+                    downloaded: 0,
+                    total: None,
+                    speed_bps: None,
+                    eta_secs: None,
+                    filepath: None,
+                    error_kind: None,
+                    error: None,
+                    auto_retried: false,
+                };
+                g.tasks.push(Task {
+                    view: view.clone(),
+                    req: job.req,
+                    cancel: CancelToken::new(),
+                    pid: Arc::new(AtomicU32::new(0)),
+                    last_emit: Instant::now() - Duration::from_secs(1),
+                });
+                ids.push(id);
+                views.push(view);
+            }
         }
-        (self.sink)(view);
+        for v in views {
+            (self.sink)(v);
+        }
         self.pump();
-        id
+        ids
     }
 
     pub fn cancel(&self, id: u64) {
@@ -174,6 +258,7 @@ impl Queue {
                     t.view.eta_secs = None;
                     t.view.error = None;
                     t.view.error_kind = None;
+                    t.view.auto_retried = false;
                     t.cancel = CancelToken::new();
                     t.pid.store(0, Ordering::SeqCst);
                     emit = Some(t.view.clone());
@@ -186,7 +271,6 @@ impl Queue {
         }
     }
 
-    /// 移除一个已结束的任务。返回是否移除成功。
     pub fn remove(&self, id: u64) -> bool {
         let mut g = self.inner.lock().unwrap();
         let before = g.tasks.len();
@@ -255,28 +339,115 @@ impl Queue {
         }
     }
 
-    /// 在并发上限内启动排队中的任务。
+    /// 调度排队任务：开启分批护航时强制串行（并发=1），并在每批第 1 个任务启动前执行 Firefox Cookie 刷新。
     fn pump(&self) {
         loop {
             let started = {
                 let mut g = self.inner.lock().unwrap();
+                let cap = if g.policy.enabled { 1 } else { g.max_concurrent };
                 let running = g.tasks.iter().filter(|t| t.view.state.is_active()).count();
-                if running >= g.max_concurrent {
+                if running >= cap {
                     return;
                 }
-                let Some(t) = g.tasks.iter_mut().find(|t| t.view.state == TaskState::Queued) else { return };
-                t.view.state = TaskState::Running;
-                (t.view.id, t.req.clone(), t.cancel.clone(), t.pid.clone(), t.view.clone())
+                let need_refresh = g.policy.enabled
+                    && (!g.has_refreshed_once || g.force_refresh || g.batch_used >= g.policy.batch_size.max(1));
+                let policy_enabled = g.policy.enabled;
+
+                let picked = {
+                    let Some(t) = g.tasks.iter_mut().find(|t| t.view.state == TaskState::Queued) else { return };
+                    t.view.state = if need_refresh { TaskState::RefreshingCookies } else { TaskState::Running };
+                    (t.view.id, t.req.clone(), t.cancel.clone(), t.pid.clone(), t.view.clone(), need_refresh)
+                };
+                if !need_refresh && policy_enabled {
+                    g.batch_used += 1;
+                }
+                picked
             };
-            let (id, req, cancel, pid, view) = started;
+            let (id, req, cancel, pid, view, need_refresh) = started;
             (self.sink)(view);
 
             let q = self.clone();
             let run = self.run.clone();
+            let refresh = self.refresh.clone();
             tokio::spawn(async move {
+                if need_refresh {
+                    match refresh(cancel.clone()).await {
+                        Ok(()) => {
+                            let mut run_view = None;
+                            {
+                                let mut g = q.inner.lock().unwrap();
+                                g.has_refreshed_once = true;
+                                g.force_refresh = false;
+                                g.batch_used = 1;
+                                if let Some(t) = g.tasks.iter_mut().find(|t| t.view.id == id) {
+                                    t.view.state = TaskState::Running;
+                                    t.last_emit = Instant::now();
+                                    run_view = Some(t.view.clone());
+                                }
+                            }
+                            if let Some(v) = run_view {
+                                (q.sink)(v);
+                            }
+                        }
+                        Err(e) => {
+                            q.update(
+                                id,
+                                |v| {
+                                    if e.is_cancelled() {
+                                        v.state = TaskState::Cancelled;
+                                    } else {
+                                        v.state = TaskState::Failed;
+                                        v.error_kind = Some(e.code);
+                                        v.error = Some(e.message);
+                                    }
+                                },
+                                true,
+                            );
+                            q.pump();
+                            return;
+                        }
+                    }
+                }
+
                 let q2 = q.clone();
                 let on_event: EventFn = Arc::new(move |ev| q2.apply_event(id, ev));
                 let res = run(req, cancel.clone(), pid, on_event).await;
+
+                // 检查是否满足“Cookie 轮换失效 / 403 / 机器人验证”的自动刷新重试 1 次条件
+                if let Err(ref e) = res {
+                    let mut auto_requeued = None;
+                    {
+                        let mut g = q.inner.lock().unwrap();
+                        let policy_enabled = g.policy.enabled;
+                        if !e.is_cancelled() && policy_enabled && ErrorKind::should_refresh_cookies_code(&e.code) {
+                            if let Some(t) = g.tasks.iter_mut().find(|t| t.view.id == id) {
+                                if !t.view.auto_retried {
+                                    t.view.auto_retried = true;
+                                    t.view.state = TaskState::Queued;
+                                    t.view.percent = 0.0;
+                                    t.view.downloaded = 0;
+                                    t.view.total = None;
+                                    t.view.speed_bps = None;
+                                    t.view.eta_secs = None;
+                                    t.view.error = None;
+                                    t.view.error_kind = None;
+                                    t.cancel = CancelToken::new();
+                                    t.pid.store(0, Ordering::SeqCst);
+                                    auto_requeued = Some(t.view.clone());
+                                }
+                            }
+                            if auto_requeued.is_some() {
+                                g.force_refresh = true;
+                            }
+                        }
+                    }
+                    if let Some(v) = auto_requeued {
+                        (q.sink)(v);
+                        q.pump();
+                        return;
+                    }
+                }
+
                 q.update(
                     id,
                     |v| {
@@ -325,6 +496,8 @@ mod tests {
         events: Arc<Mutex<Vec<TaskView>>>,
         open: Arc<AtomicBool>,
         peak: Arc<AtomicUsize>,
+        refreshes: Arc<AtomicUsize>,
+        log: Arc<Mutex<Vec<String>>>,
     }
 
     impl Harness {
@@ -333,20 +506,30 @@ mod tests {
         }
     }
 
-    /// 假运行器：URL 含 "fail" 则失败；含 "gate" 则等待 open 标志；否则很快完成。
-    fn harness(max: usize) -> Harness {
+    fn harness_with_policy(max: usize, policy: BatchPolicy) -> Harness {
         let events: Arc<Mutex<Vec<TaskView>>> = Arc::default();
         let open = Arc::new(AtomicBool::new(false));
         let cur = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
-        let (g2, c2, p2) = (open.clone(), cur.clone(), peak.clone());
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let flaky_seen = Arc::new(AtomicUsize::new(0));
+
+        let (g2, c2, p2, l2, f2) = (open.clone(), cur.clone(), peak.clone(), log.clone(), flaky_seen.clone());
         let run: RunFn = Arc::new(move |req, cancel, _pid, on_event| {
-            let (g, c, p) = (g2.clone(), c2.clone(), p2.clone());
+            let (g, c, p, l, fl) = (g2.clone(), c2.clone(), p2.clone(), l2.clone(), f2.clone());
             Box::pin(async move {
                 let now = c.fetch_add(1, Ordering::SeqCst) + 1;
                 p.fetch_max(now, Ordering::SeqCst);
+                l.lock().unwrap().push(format!("run:{}", req.url));
                 let res = async {
-                    on_event(Event::Download { status: "downloading".into(), downloaded: 50, total: Some(100), speed_bps: Some(10), eta_secs: Some(1) });
+                    on_event(Event::Download {
+                        status: "downloading".into(),
+                        downloaded: 50,
+                        total: Some(100),
+                        speed_bps: Some(10),
+                        eta_secs: Some(1),
+                    });
                     if req.url.contains("gate") {
                         while !g.load(Ordering::SeqCst) {
                             if cancel.is_cancelled() {
@@ -354,6 +537,12 @@ mod tests {
                             }
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
+                    }
+                    if req.url.contains("rotate_once") && fl.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err(AppError::new("cookie_expired", "cookies rotated"));
+                    }
+                    if req.url.contains("always_403") {
+                        return Err(AppError::new("forbidden_403", "HTTP Error 403"));
                     }
                     if req.url.contains("fail") {
                         return Err(AppError::new("network", "boom"));
@@ -366,13 +555,41 @@ mod tests {
                 res
             })
         });
+
+        let r2 = refreshes.clone();
+        let l3 = log.clone();
+        let refresh: RefreshFn = Arc::new(move |cancel| {
+            let r = r2.clone();
+            let l = l3.clone();
+            Box::pin(async move {
+                if cancel.is_cancelled() {
+                    return Err(AppError::cancelled());
+                }
+                r.fetch_add(1, Ordering::SeqCst);
+                l.lock().unwrap().push("refresh".into());
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                Ok(())
+            })
+        });
+
         let ev2 = events.clone();
         let sink: SinkFn = Arc::new(move |v| ev2.lock().unwrap().push(v));
-        Harness { q: Queue::new(run, sink, max), events, open, peak }
+        Harness {
+            q: Queue::with_policy(run, refresh, sink, max, policy),
+            events,
+            open,
+            peak,
+            refreshes,
+            log,
+        }
+    }
+
+    fn harness(max: usize) -> Harness {
+        harness_with_policy(max, BatchPolicy::default())
     }
 
     async fn wait_state(q: &Queue, id: u64, s: TaskState) -> TaskView {
-        for _ in 0..200 {
+        for _ in 0..300 {
             if let Some(v) = q.list().into_iter().find(|v| v.id == id) {
                 if v.state == s {
                     return v;
@@ -390,7 +607,6 @@ mod tests {
         let v = wait_state(&h.q, id, TaskState::Done).await;
         assert_eq!(v.percent, 100.0);
         assert!(v.filepath.unwrap().ends_with(".mp4"));
-        // 事件流里出现过 running / processing / done
         let states: Vec<TaskState> = h.events.lock().unwrap().iter().filter(|e| e.id == id).map(|e| e.state).collect();
         assert!(states.contains(&TaskState::Running) && states.contains(&TaskState::Processing));
         assert_eq!(*states.last().unwrap(), TaskState::Done);
@@ -412,6 +628,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batches_of_three_refresh_before_each_batch_and_run_serially() {
+        let h = harness_with_policy(4, BatchPolicy { enabled: true, batch_size: 3 });
+        let jobs: Vec<Job> = (1..=7).map(|i| job(&format!("https://youtu.be/v{i}"))).collect();
+        let ids = h.q.enqueue_many(jobs);
+        for id in ids {
+            wait_state(&h.q, id, TaskState::Done).await;
+        }
+        // 7 个任务按每批 3 个 => 在第 1、4、7 个开始前各刷新 1 次，共 3 次；且强制串行（peak == 1）
+        assert_eq!(h.refreshes.load(Ordering::SeqCst), 3);
+        assert_eq!(h.peak.load(Ordering::SeqCst), 1);
+        let seq = h.log.lock().unwrap().clone();
+        assert_eq!(
+            seq,
+            vec![
+                "refresh",
+                "run:https://youtu.be/v1",
+                "run:https://youtu.be/v2",
+                "run:https://youtu.be/v3",
+                "refresh",
+                "run:https://youtu.be/v4",
+                "run:https://youtu.be/v5",
+                "run:https://youtu.be/v6",
+                "refresh",
+                "run:https://youtu.be/v7",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_refreshes_and_retries_once_on_cookie_rotation_or_403() {
+        let h = harness_with_policy(2, BatchPolicy { enabled: true, batch_size: 3 });
+        // 情况 A：首次报 cookie_expired，自动刷新 1 次并重跑成功
+        let ok_id = h.q.enqueue(job("https://youtu.be/rotate_once"));
+        let v = wait_state(&h.q, ok_id, TaskState::Done).await;
+        assert!(v.auto_retried);
+        assert_eq!(h.refreshes.load(Ordering::SeqCst), 2); // 批前 1 次 + 失效自愈 1 次
+
+        // 情况 B：持续报 403，最多自动刷新重试 1 次后停在 Failed，绝不死循环
+        let bad_id = h.q.enqueue(job("https://youtu.be/always_403"));
+        let v = wait_state(&h.q, bad_id, TaskState::Failed).await;
+        assert!(v.auto_retried);
+        assert_eq!(v.error_kind.as_deref(), Some("forbidden_403"));
+        assert_eq!(h.refreshes.load(Ordering::SeqCst), 3); // 仅在重跑前多刷 1 次
+    }
+
+    #[tokio::test]
     async fn failure_is_recorded_and_retry_requeues() {
         let h = harness(1);
         let id = h.q.enqueue(job("https://a/fail"));
@@ -419,7 +681,6 @@ mod tests {
         assert_eq!(v.error_kind.as_deref(), Some("network"));
         assert_eq!(v.error.as_deref(), Some("boom"));
         h.q.retry(id);
-        // 再次失败（同一个 URL），但证明确实重新跑了一遍
         let v = wait_state(&h.q, id, TaskState::Failed).await;
         assert!(v.error.is_some());
         let runs = h.events.lock().unwrap().iter().filter(|e| e.id == id && e.state == TaskState::Failed).count();
@@ -432,11 +693,10 @@ mod tests {
         let a = h.q.enqueue(job("https://a/gate-a"));
         let b = h.q.enqueue(job("https://a/gate-b"));
         wait_state(&h.q, a, TaskState::Running).await;
-        h.q.cancel(b); // 排队中的：立刻取消
+        h.q.cancel(b);
         assert_eq!(h.q.list().iter().find(|v| v.id == b).unwrap().state, TaskState::Cancelled);
-        h.q.cancel(a); // 运行中的：触发取消令牌
+        h.q.cancel(a);
         wait_state(&h.q, a, TaskState::Cancelled).await;
-        // 被取消的可以重试
         h.q.retry(b);
         wait_state(&h.q, b, TaskState::Running).await;
         h.open_gate();

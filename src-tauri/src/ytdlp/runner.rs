@@ -2,9 +2,9 @@ use crate::env::RunEnv;
 use crate::error::{AppError, Result};
 use crate::net::download::CancelToken;
 use crate::proc::{hide_window, run_capture};
-use crate::ytdlp::args::{download_args, info_args, CookieSpec, DownloadRequest};
+use crate::ytdlp::args::{download_args, info_args, playlist_args, CookieSpec, DownloadRequest};
 use crate::ytdlp::errors::{classify, ErrorKind};
-use crate::ytdlp::info::{parse_info, InfoResult};
+use crate::ytdlp::info::{parse_info, parse_playlist, InfoResult, PlaylistResult};
 use crate::ytdlp::progress::{parse_line, Event};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -48,6 +48,18 @@ pub async fn fetch_info(env: &RunEnv, cookies: Option<&CookieSpec>, url: &str) -
         info.suspicious_n = true;
     }
     Ok(info)
+}
+
+/// 快速展开播放列表（`--flat-playlist -J`）。
+pub async fn fetch_playlist(env: &RunEnv, cookies: Option<&CookieSpec>, url: &str) -> Result<PlaylistResult> {
+    let exe = need_ytdlp(env)?;
+    let args = playlist_args(env, cookies, url)?;
+    let out = run_capture(exe, &args, &child_env(), Duration::from_secs(120)).await?;
+    if out.code != Some(0) {
+        let kind = classify(&out.stderr);
+        return Err(AppError::new(kind.as_str(), out.stderr.trim().to_string()));
+    }
+    parse_playlist(&out.stdout)
 }
 
 pub async fn kill_tree(pid: u32) {

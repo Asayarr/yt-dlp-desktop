@@ -8,6 +8,8 @@ import type {
   InstallEvent,
   InstallResult,
   MirrorGroup,
+  PlaylistResult,
+  RefreshMode,
   SelfTestResult,
   Settings,
   TaskView,
@@ -25,6 +27,9 @@ let mockSettings: Settings = {
   concurrency: 2,
   proxy: { mode: "system", url: "" },
   use_cookies: true,
+  cookie_batch_refresh: true,
+  cookie_batch_size: 3,
+  cookie_refresh_wait_secs: 8,
   firefox_profile: null,
   js_runtime: "auto",
   github_proxies: ["https://gh-proxy.com/", "https://ghfast.top/"],
@@ -116,6 +121,10 @@ export const api = {
     }
     mockFirefox.logged_in = true;
   },
+  async firefoxRefreshCookies(): Promise<RefreshMode> {
+    if (isTauri()) return invoke<RefreshMode>("firefox_refresh_cookies");
+    return "minimized_cycle";
+  },
   async parseUrl(url: string): Promise<InfoResult> {
     if (isTauri()) return invoke<InfoResult>("parse_url", { url });
     return {
@@ -133,28 +142,50 @@ export const api = {
       suspicious_n: false,
     };
   },
+  async parsePlaylist(url: string): Promise<PlaylistResult> {
+    if (isTauri()) return invoke<PlaylistResult>("parse_playlist", { url });
+    return {
+      title: "Demo Playlist",
+      entries: [
+        { id: "p1", title: "Episode 1", url: "https://www.youtube.com/watch?v=p1", duration: 120 },
+        { id: "p2", title: "Episode 2", url: "https://www.youtube.com/watch?v=p2", duration: 150 },
+        { id: "p3", title: "Episode 3", url: "https://www.youtube.com/watch?v=p3", duration: 180 },
+        { id: "p4", title: "Episode 4", url: "https://www.youtube.com/watch?v=p4", duration: 200 },
+      ],
+    };
+  },
   async enqueueDownload(args: EnqueueArgs): Promise<number> {
     if (isTauri()) return invoke<number>("enqueue_download", { args });
-    const id = mockNextId++;
-    const view: TaskView = {
-      id,
-      url: args.url,
-      title: args.title,
-      thumbnail: args.thumbnail,
-      label: args.label,
-      state: "done",
-      percent: 100,
-      downloaded: 10_485_760,
-      total: 10_485_760,
-      speed_bps: null,
-      eta_secs: null,
-      filepath: `C:\\Users\\Demo\\Downloads\\${args.title ?? "video"}.mp4`,
-      error_kind: null,
-      error: null,
-    };
-    mockTasks = [...mockTasks, view];
-    mockQueueListeners.forEach((fn) => fn(view));
-    return id;
+    const ids = await api.enqueueBatch([args]);
+    return ids[0];
+  },
+  async enqueueBatch(items: EnqueueArgs[]): Promise<number[]> {
+    if (isTauri()) return invoke<number[]>("enqueue_batch", { items });
+    const ids: number[] = [];
+    for (const args of items) {
+      const id = mockNextId++;
+      const view: TaskView = {
+        id,
+        url: args.url,
+        title: args.title,
+        thumbnail: args.thumbnail,
+        label: args.label,
+        state: "done",
+        percent: 100,
+        downloaded: 10_485_760,
+        total: 10_485_760,
+        speed_bps: null,
+        eta_secs: null,
+        filepath: `C:\\Users\\Demo\\Downloads\\${args.title ?? `video_${id}`}.mp4`,
+        error_kind: null,
+        error: null,
+        auto_retried: false,
+      };
+      mockTasks = [...mockTasks, view];
+      mockQueueListeners.forEach((fn) => fn(view));
+      ids.push(id);
+    }
+    return ids;
   },
   async queueList(): Promise<TaskView[]> {
     return isTauri() ? invoke<TaskView[]>("queue_list") : [...mockTasks];
@@ -174,7 +205,13 @@ export const api = {
   },
   async queueClearFinished(): Promise<void> {
     if (isTauri()) return invoke("queue_clear_finished");
-    mockTasks = mockTasks.filter((t) => t.state === "running" || t.state === "processing" || t.state === "queued");
+    mockTasks = mockTasks.filter(
+      (t) =>
+        t.state === "running" ||
+        t.state === "processing" ||
+        t.state === "queued" ||
+        t.state === "refreshing_cookies"
+    );
   },
   async revealDownload(id: number): Promise<void> {
     if (isTauri()) await invoke("reveal_download", { id });

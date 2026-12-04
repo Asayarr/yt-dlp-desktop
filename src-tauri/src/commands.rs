@@ -4,14 +4,14 @@ use crate::env::installer::{InstallCtx, InstallEvent};
 use crate::env::jsruntime::JsKind;
 use crate::env::{resolve_run_env, EnvReport};
 use crate::error::{AppError, Result};
-use crate::firefox::{self, FirefoxStatus};
+use crate::firefox::{self, FirefoxStatus, RefreshMode};
 use crate::net::download::{CancelToken, Options};
 use crate::net::mirrors::{expand_candidates, probe_all, MirrorTable, ProbeResult};
 use crate::net::proxy::build_client;
-use crate::queue::{Job, Queue, RunFn, SinkFn, TaskView};
+use crate::queue::{BatchPolicy, Job, Queue, RefreshFn, RunFn, SinkFn, TaskView};
 use crate::ytdlp::args::{CookieSpec, DownloadRequest, Mode};
-use crate::ytdlp::info::InfoResult;
-use crate::ytdlp::runner::{fetch_info, run_download};
+use crate::ytdlp::info::{InfoResult, PlaylistResult};
+use crate::ytdlp::runner::{fetch_info, fetch_playlist, run_download};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -40,12 +40,47 @@ fn real_run_fn() -> RunFn {
     })
 }
 
+pub fn batch_policy_for(settings: &Settings) -> BatchPolicy {
+    BatchPolicy {
+        enabled: settings.use_cookies && settings.cookie_batch_refresh && firefox::find_firefox_exe().is_some(),
+        batch_size: settings.cookie_batch_size as usize,
+    }
+}
+
+fn is_default_firefox_profile(settings: &Settings) -> bool {
+    let profiles = firefox::list_profiles();
+    match settings.firefox_profile.as_deref() {
+        None => true,
+        Some(sel) => profiles.first().map(|p| p.path == sel).unwrap_or(false),
+    }
+}
+
+fn real_refresh_fn() -> RefreshFn {
+    Arc::new(|cancel| {
+        Box::pin(async move {
+            let settings = Settings::load();
+            let is_default = is_default_firefox_profile(&settings);
+            let wait = Duration::from_secs(settings.cookie_refresh_wait_secs as u64);
+            firefox::refresh_youtube_cookies(settings.firefox_profile.as_deref(), is_default, wait, &cancel)
+                .await
+                .map(|_| ())
+        })
+    })
+}
+
 pub fn build_state(app: &AppHandle) -> AppState {
     let handle = app.clone();
     let sink: SinkFn = Arc::new(move |v: TaskView| {
         let _ = handle.emit("queue-update", v);
     });
-    let queue = Queue::new(real_run_fn(), sink, Settings::load().concurrency as usize);
+    let settings = Settings::load();
+    let queue = Queue::with_policy(
+        real_run_fn(),
+        real_refresh_fn(),
+        sink,
+        settings.concurrency as usize,
+        batch_policy_for(&settings),
+    );
     AppState { queue, installs: Mutex::new(HashMap::new()) }
 }
 
@@ -71,6 +106,7 @@ pub fn set_settings(state: State<'_, AppState>, settings: Settings) -> Result<Se
     let s = settings.sanitize();
     s.save()?;
     state.queue.set_concurrency(s.concurrency as usize);
+    state.queue.set_policy(batch_policy_for(&s));
     Ok(s)
 }
 
@@ -264,12 +300,24 @@ pub async fn firefox_status() -> FirefoxStatus {
 #[tauri::command]
 pub fn firefox_open_login() -> Result<()> {
     let settings = Settings::load();
-    let profiles = firefox::list_profiles();
-    let is_default = match settings.firefox_profile.as_deref() {
-        None => true,
-        Some(sel) => profiles.first().map(|p| p.path == sel).unwrap_or(false),
-    };
+    let is_default = is_default_firefox_profile(&settings);
     firefox::open_login(settings.firefox_profile.as_deref(), is_default)
+}
+
+#[tauri::command]
+pub async fn firefox_refresh_cookies(state: State<'_, AppState>) -> Result<RefreshMode> {
+    let settings = Settings::load();
+    let is_default = is_default_firefox_profile(&settings);
+    let wait = Duration::from_secs(settings.cookie_refresh_wait_secs as u64);
+    let mode = firefox::refresh_youtube_cookies(
+        settings.firefox_profile.as_deref(),
+        is_default,
+        wait,
+        &CancelToken::new(),
+    )
+    .await?;
+    state.queue.mark_refreshed_now();
+    Ok(mode)
 }
 
 // ---------- 解析 & 下载 ----------
@@ -280,6 +328,14 @@ pub async fn parse_url(url: String) -> Result<InfoResult> {
     let env = resolve_run_env(&settings).await;
     let cookies = cookie_spec(&settings);
     fetch_info(&env, cookies.as_ref(), &url).await
+}
+
+#[tauri::command]
+pub async fn parse_playlist(url: String) -> Result<PlaylistResult> {
+    let settings = Settings::load();
+    let env = resolve_run_env(&settings).await;
+    let cookies = cookie_spec(&settings);
+    fetch_playlist(&env, cookies.as_ref(), &url).await
 }
 
 #[derive(Deserialize)]
@@ -298,6 +354,20 @@ pub fn enqueue_download(state: State<'_, AppState>, args: EnqueueArgs) -> Result
     let url = crate::ytdlp::args::validate_url(&args.url)?;
     let req = DownloadRequest { url, mode: args.mode, height: args.height, audio_format: args.audio_format };
     Ok(state.queue.enqueue(Job { req, title: args.title, thumbnail: args.thumbnail, label: args.label }))
+}
+
+#[tauri::command]
+pub fn enqueue_batch(state: State<'_, AppState>, items: Vec<EnqueueArgs>) -> Result<Vec<u64>> {
+    if items.is_empty() {
+        return Err(AppError::new("bad_url", "no URLs provided"));
+    }
+    let mut jobs = Vec::with_capacity(items.len());
+    for a in items {
+        let url = crate::ytdlp::args::validate_url(&a.url)?;
+        let req = DownloadRequest { url, mode: a.mode, height: a.height, audio_format: a.audio_format };
+        jobs.push(Job { req, title: a.title, thumbnail: a.thumbnail, label: a.label });
+    }
+    Ok(state.queue.enqueue_many(jobs))
 }
 
 #[tauri::command]

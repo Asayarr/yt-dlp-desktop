@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import "../i18n";
+import i18n from "../i18n";
 import en from "../i18n/en.json";
 import zhCN from "../i18n/zh-CN.json";
 import { App } from "../App";
@@ -33,36 +34,54 @@ describe("i18n & format helpers", () => {
 });
 
 describe("App workflow (mock backend)", () => {
-  it("renders Setup Wizard when a component is missing and installs it on click", async () => {
+  it("renders Setup Wizard with anti-rotation account guidance and installs missing component", async () => {
+    await i18n.changeLanguage("zh-CN");
     render(<App />);
     expect(await screen.findByText("运行环境检测与配置")).toBeInTheDocument();
-    expect(screen.getByText("FFmpeg 音视频组件")).toBeInTheDocument();
+    expect(screen.getByText(/切勿频繁切换账号/)).toBeInTheDocument();
 
-    // 点击一键安装缺失组件
     const btn = screen.getByRole("button", { name: /一键安装缺失组件/ });
     fireEvent.click(btn);
 
-    // FFmpeg 变为受管已就绪
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /一键安装缺失组件/ })).not.toBeInTheDocument();
     });
   });
 
-  it("parses a URL, picks quality, enqueues download, and switches language", async () => {
+  it("supports single parse, multi-line batch enqueue, playlist expansion, and language switch", async () => {
+    await i18n.changeLanguage("zh-CN");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /解析下载/ }));
 
-    const input = screen.getByPlaceholderText(/粘贴视频链接/);
+    // 1. 单链接解析
+    const input = screen.getByPlaceholderText(/粘贴单个视频链接/);
     fireEvent.change(input, { target: { value: "https://www.youtube.com/watch?v=demo123" } });
-    fireEvent.click(screen.getByRole("button", { name: "解析链接" }));
+    fireEvent.click(screen.getByRole("button", { name: "解析单集" }));
 
     expect(await screen.findByText("Sample 4K Showcase Video")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "最高 2160p（MP4/MKV）" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "加入下载队列" }));
-    expect(await screen.findByText("已完成")).toBeInTheDocument();
+    // 2. 展开播放列表
+    fireEvent.change(input, {
+      target: { value: "https://www.youtube.com/playlist?list=PL123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "展开播放列表" }));
+    expect(await screen.findByText(/播放列表：Demo Playlist/)).toBeInTheDocument();
+    expect(screen.getByText(/1\. Episode 1/)).toBeInTheDocument();
 
-    // 切到设置并切换英文界面
+    // 3. 多行批量入队（4 条链接，验证分批护航提示）
+    fireEvent.change(input, {
+      target: {
+        value:
+          "https://youtu.be/a1\nhttps://youtu.be/a2\nhttps://youtu.be/a3\nhttps://youtu.be/a4",
+      },
+    });
+    expect(await screen.findByText(/已识别 4 条视频链接/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "批量加入队列（4 个）" }));
+
+    expect(await screen.findByText(/Cookie 分批护航生效中/)).toBeInTheDocument();
+
+    // 4. 切换到英文界面
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     const langSelect = screen.getByLabelText(/界面语言/);
     fireEvent.change(langSelect, { target: { value: "en" } });

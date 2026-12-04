@@ -1,7 +1,7 @@
 {
   "app": {
     "title": "yt-dlp-desktop",
-    "subtitle": "Desktop video downloader powered by yt-dlp · One-click environment setup",
+    "subtitle": "Desktop video downloader powered by yt-dlp · One-click setup & cookie rotation guard",
     "nav": {
       "wizard": "Setup Wizard",
       "download": "Download",
@@ -30,7 +30,7 @@
     "reinstall": "Install Managed",
     "switchInstallDeno": "Install Managed Deno (Sandboxed)",
     "cancel": "Cancel",
-    "cookieRisk": "Account safety notice: Google may rate-limit or flag accounts used for automated yt-dlp downloads. Using a secondary Google account in Firefox is strongly recommended. This app only checks whether login cookies exist locally and never reads, stores, or uploads cookie values.",
+    "cookieRisk": "Cookie Rotation & Account Guide: YouTube rotates session cookies after consecutive requests, invalidating stale snapshots with 'cookies are no longer valid / 403 / bot check'. By default, this app downloads in serial batches of 3 and reopens YouTube in Firefox before each batch to refresh cookies. Best practice: keep ONE stable secondary account signed in rather than switching accounts frequently (switching accounts is more likely to trigger anomaly detection). Cookie values are never read, stored, or uploaded by this app.",
     "cards": {
       "ytdlp": {
         "title": "yt-dlp Core Binary",
@@ -48,7 +48,7 @@
       },
       "firefox": {
         "title": "Mozilla Firefox Browser",
-        "desc": "Provides YouTube session cookies to bypass bot checks and access age/member-restricted videos.",
+        "desc": "Provides YouTube session cookies and automatically refreshes them before each download batch.",
         "downloadBtn": "Download Firefox"
       },
       "ytlogin": {
@@ -59,7 +59,7 @@
         "locked": "Firefox cookie DB is locked by a running Firefox instance; close Firefox and rescan",
         "noProfile": "No Firefox profile found (launch Firefox once first)",
         "loginBtn": "Open YouTube Sign-In in Firefox",
-        "polling": "Waiting for sign-in (re-checking every 3s; close Firefox if the DB stays locked)...",
+        "polling": "Waiting for sign-in (re-checking every 3s; close Firefox once signed in for clean silent refresh)...",
         "stopPolling": "Stop Auto-Check",
         "skipHint": "You can also disable Firefox cookies in Settings (public videos only)."
       }
@@ -76,11 +76,18 @@
   },
   "download": {
     "heading": "Parse & Download",
-    "urlPlaceholder": "Paste video URL (e.g. https://www.youtube.com/watch?v=...)",
+    "urlPlaceholder": "Paste a video URL, playlist URL, or multiple URLs (one http/https URL per line)",
     "paste": "Paste",
-    "parse": "Parse URL",
+    "parse": "Parse Video",
     "parsing": "Fetching video metadata...",
+    "expandPlaylist": "Expand Playlist",
+    "expandingPlaylist": "Expanding playlist...",
     "quickDownload": "Quick Best Download",
+    "batchDetected": "{{count}} video URLs detected (will run with batch cookie guard)",
+    "batchEnqueue": "Enqueue All ({{count}})",
+    "playlistTitle": "Playlist: {{title}} ({{selected}} / {{total}} selected)",
+    "selectAll": "Select All",
+    "selectNone": "Clear All",
     "modeVideo": "Video (merge audio)",
     "modeAudio": "Audio Only",
     "quality": "Video Quality",
@@ -89,19 +96,26 @@
     "heightOption": "Up to {{h}}p (MP4/MKV)",
     "audioFormat": "Audio Format",
     "addToQueue": "Add to Queue",
-    "addedToast": "Added to download queue",
+    "addedToast": "Added to download queue ({{count}})",
     "suspiciousN": "Only ≤360p formats were returned. YouTube n-challenge may be unsolved—check Deno/Node in Setup Wizard.",
     "uploader": "Uploader",
     "duration": "Duration",
+    "cookieGuardBadge": "Firefox Cookie Guard ON · Refresh every {{size}}",
     "cookieActive": "Firefox Cookies Active",
     "cookieOff": "Cookies Off"
   },
   "queue": {
     "heading": "Download Queue",
-    "empty": "Queue is empty. Add a video from the Download tab.",
+    "empty": "Queue is empty. Add videos or playlists from the Download tab.",
     "clearFinished": "Clear Finished",
+    "guardNotice": "Cookie Batch Guard active: Firefox refreshes YouTube cookies ({{wait}}s) before every batch of {{size}} downloads, running serially to prevent cookie rotation 403 errors.",
+    "refreshNow": "Refresh Cookies Now",
+    "refreshingNow": "Refreshing via Firefox...",
+    "refreshedToast": "Firefox YouTube cookies refreshed",
+    "autoRetriedBadge": "Auto-Refreshed & Retried",
     "state": {
       "queued": "Queued",
+      "refreshing_cookies": "Refreshing Cookies...",
       "running": "Downloading",
       "processing": "Post-processing",
       "done": "Completed",
@@ -115,20 +129,24 @@
     "reveal": "Show in Folder"
   },
   "errors": {
-    "login_required": "Sign-in or bot check required. Sign in to YouTube in Firefox and enable cookies.",
+    "cookie_expired": "YouTube account cookies expired or rotated. Auto-refresh & retry runs once in Batch Guard mode; if it persists, verify Firefox YouTube sign-in.",
+    "forbidden_403": "HTTP 403 Forbidden (often caused by rotated YouTube cookies). Refresh cookies via Firefox and retry.",
+    "login_required": "Sign-in or bot check required. Keep one stable account signed in to YouTube in Firefox and enable cookies.",
     "n_challenge": "YouTube signature/n-challenge failed or no supported JavaScript runtime found.",
     "ffmpeg_missing": "FFmpeg is missing and required for stream merging or audio extraction.",
-    "cookie_access": "Cannot read Firefox cookies database (Windows locks cookies.sqlite while Firefox is open—close Firefox and retry).",
+    "cookie_access": "Cannot read Firefox cookies database (close Firefox so this app can refresh cookies silently in minimized mode).",
     "geo": "This video is geo-restricted in your current network region.",
     "network": "Network error or timeout. Check your proxy settings or connection.",
-    "rate_limited": "HTTP 429 Too Many Requests. Wait a moment or switch network/account.",
+    "rate_limited": "HTTP 429 Too Many Requests. Wait a moment and avoid switching accounts frequently.",
     "unavailable": "Video is unavailable, removed, or private.",
+    "empty_playlist": "No playable public entries were found in this playlist.",
     "bad_url": "Please enter a valid http:// or https:// video URL.",
     "no_ytdlp": "yt-dlp is not installed yet. Install it in the Setup Wizard.",
     "unknown": "Command failed. Expand raw log for details.",
     "fixWizard": "Fix in Setup Wizard",
     "fixSettings": "Check Proxy / Cookies",
     "fixLogin": "Sign in via Firefox",
+    "fixRefreshCookie": "Refresh Cookies Now",
     "showRaw": "Raw Error Log"
   },
   "settings": {
@@ -140,13 +158,16 @@
     "downloadDir": "Download Directory",
     "downloadDirPlaceholder": "Leave empty to use your default Downloads folder",
     "browse": "Browse...",
-    "concurrency": "Max Concurrent Downloads (1–6)",
+    "concurrency": "Max Concurrent Downloads (1–6; forced to 1 when Cookie Batch Guard is active)",
     "jsPref": "JavaScript Runtime Preference",
     "jsAuto": "Auto (Managed Deno > System Deno > Node)",
     "jsDeno": "Deno Only",
     "jsNode": "Node.js Only",
-    "cookieSection": "Firefox Login Cookies",
-    "useCookies": "Pass Firefox cookies when parsing and downloading",
+    "cookieSection": "Firefox Login Cookies & Anti-Rotation Batch Guard",
+    "useCookies": "Pass Firefox cookies when parsing & downloading (keep one fixed account; avoid switching)",
+    "batchRefresh": "Reopen YouTube in Firefox before each batch to refresh cookies (prevents rotated-cookie 403 errors)",
+    "batchSize": "Videos per Batch (recommended: 3)",
+    "refreshWait": "Firefox Refresh Wait Seconds (recommended: 8s)",
     "profileLabel": "Firefox Profile",
     "profileAuto": "Auto (Default Profile)",
     "proxySection": "Network Proxy (used for both setup downloads & yt-dlp)",

@@ -196,3 +196,24 @@ async fn live_end_to_end_setup_selftest_and_download() {
     .expect("fallback download");
     assert!(out.source.contains("github.com") && fallback_dest.is_file());
 }
+
+#[tokio::test]
+#[ignore]
+async fn live_firefox_cookie_refresh_cycle() {
+    let was_running = firefox::is_firefox_running().await;
+    println!("Firefox was_running before refresh: {was_running}");
+    let mode = firefox::refresh_youtube_cookies(None, true, Duration::from_secs(8), &CancelToken::new())
+        .await
+        .expect("refresh_youtube_cookies");
+    println!("Refresh completed with mode={mode:?}");
+
+    if !was_running {
+        assert_eq!(mode, firefox::RefreshMode::MinimizedCycle);
+        assert!(!firefox::is_firefox_running().await, "Firefox must exit cleanly after minimized refresh");
+    }
+
+    let st = firefox::status(None);
+    println!("Post-refresh Firefox status: logged_in={:?}, error={:?}", st.logged_in, st.error);
+    assert!(st.error.is_none(), "cookies.sqlite must remain unlocked and readable");
+}
+

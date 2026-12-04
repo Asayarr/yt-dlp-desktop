@@ -3,12 +3,16 @@
 //! 数据库先复制到临时目录再打开，用完即删。
 
 use crate::error::{AppError, Result};
+use crate::net::download::CancelToken;
+use crate::proc::{hide_window, run_capture};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// 任意一个存在且未过期，即认为已登录 Google/YouTube。
 pub const LOGIN_COOKIES: &[&str] = &["SAPISID", "__Secure-3PSID", "__Secure-1PSID", "LOGIN_INFO", "SID"];
 pub const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F";
+pub const YOUTUBE_REFRESH_URL: &str = "https://www.youtube.com/";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct FirefoxProfile {
@@ -241,6 +245,207 @@ pub fn open_login(selected_profile: Option<&str>, is_default_profile: bool) -> R
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     cmd.spawn().map_err(|e| AppError::new("spawn", format!("failed to start Firefox: {e}")))?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshMode {
+    /// Firefox 原本未运行：最小化启动 -> 等待刷新 -> 优雅关闭刷盘
+    MinimizedCycle,
+    /// Firefox 原本已在运行：后台标签页刷新（不关闭用户浏览器）
+    BackgroundTab,
+}
+
+pub async fn is_firefox_running() -> bool {
+    let tasklist = Path::new("tasklist");
+    match run_capture(
+        tasklist,
+        &["/FI".into(), "IMAGENAME eq firefox.exe".into(), "/NH".into()],
+        &[],
+        Duration::from_secs(5),
+    )
+    .await
+    {
+        Ok(o) => o.stdout.to_ascii_lowercase().contains("firefox.exe"),
+        Err(_) => false,
+    }
+}
+
+async fn sleep_cancellable(dur: Duration, cancel: &CancelToken) -> Result<()> {
+    let start = std::time::Instant::now();
+    while start.elapsed() < dur {
+        if cancel.is_cancelled() {
+            return Err(AppError::cancelled());
+        }
+        let rem = dur.saturating_sub(start.elapsed()).min(Duration::from_millis(200));
+        tokio::time::sleep(rem).await;
+    }
+    Ok(())
+}
+
+/// 读取一条 Marionette 协议报文（`<byte_len>:<utf8_json>`）。
+async fn mp_read<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut len_str = String::with_capacity(8);
+    let mut byte = [0u8; 1];
+    loop {
+        r.read_exact(&mut byte).await?;
+        let ch = byte[0] as char;
+        if ch == ':' {
+            break;
+        }
+        if !ch.is_ascii_digit() || len_str.len() > 10 {
+            return Err(AppError::new("marionette", "invalid Marionette frame header"));
+        }
+        len_str.push(ch);
+    }
+    let len: usize = len_str
+        .parse()
+        .map_err(|_| AppError::new("marionette", "invalid Marionette length"))?;
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf).await?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn mp_call<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    s: &mut S,
+    json: &str,
+) -> Result<String> {
+    use tokio::io::AsyncWriteExt;
+    let header = format!("{}:", json.len());
+    s.write_all(header.as_bytes()).await?;
+    s.write_all(json.as_bytes()).await?;
+    s.flush().await?;
+    mp_read(s).await
+}
+
+/// 在 Firefox 完全退出后对 `cookies.sqlite` 执行 `PRAGMA wal_checkpoint(TRUNCATE)`，
+/// 确保 `cookies.sqlite-wal` 全部合并进主库文件且清零（不读取任何表数据）。
+fn checkpoint_cookies_wal(prof: &Path) {
+    let db = prof.join("cookies.sqlite");
+    if !db.is_file() {
+        return;
+    }
+    if let Ok(conn) = rusqlite::Connection::open(&db) {
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 3000; PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
+/// 当 Firefox 未运行时：通过 Firefox 自带的 `--headless --marionette` 完全无窗口启动，
+/// 精确等待 `youtube.com` 加载并刷新会话后，调用 `Marionette:Quit` 走应用内正常退出并自动刷盘。
+async fn headless_marionette_refresh(
+    exe: &Path,
+    prof_dir: &Path,
+    non_default: Option<&str>,
+    wait: Duration,
+    cancel: &CancelToken,
+) -> Result<()> {
+    let port_file = prof_dir.join("MarionetteActivePort");
+    let _ = std::fs::remove_file(&port_file);
+
+    let mut cmd = tokio::process::Command::new(exe);
+    if let Some(p) = non_default {
+        cmd.arg("-profile").arg(p);
+    }
+    cmd.args(["--headless", "--marionette"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    hide_window(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::new("spawn", format!("failed to start headless Firefox: {e}")))?;
+
+    let mut port: Option<u16> = None;
+    for _ in 0..40 {
+        if cancel.is_cancelled() {
+            let _ = child.kill().await;
+            return Err(AppError::cancelled());
+        }
+        if let Ok(raw) = std::fs::read_to_string(&port_file) {
+            if let Ok(p) = raw.trim().parse::<u16>() {
+                port = Some(p);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let port = port.unwrap_or(2828);
+
+    let session_res: Result<()> = async {
+        let mut stream = tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .map_err(|_| AppError::new("timeout", "Marionette connect timeout"))??;
+
+        tokio::time::timeout(Duration::from_secs(10), mp_read(&mut stream))
+            .await
+            .map_err(|_| AppError::new("timeout", "Marionette greeting timeout"))??;
+
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            mp_call(&mut stream, r#"[0,1,"WebDriver:NewSession",{}]"#),
+        )
+        .await
+        .map_err(|_| AppError::new("timeout", "Marionette NewSession timeout"))??;
+
+        let nav = format!(r#"[0,2,"WebDriver:Navigate",{{"url":"{YOUTUBE_REFRESH_URL}"}}]"#);
+        let _ = tokio::time::timeout(Duration::from_secs(30), mp_call(&mut stream, &nav)).await;
+
+        // 页面 onload 后再留一小段时间让异步 RotateCookies 请求落盘
+        let settle = wait.min(Duration::from_secs(6));
+        let wait_res = sleep_cancellable(settle, cancel).await;
+
+        let _ = tokio::time::timeout(
+            Duration::from_secs(8),
+            mp_call(&mut stream, r#"[0,3,"Marionette:Quit",{"flags":["eForceQuit"]}]"#),
+        )
+        .await;
+        wait_res
+    }
+    .await;
+
+    let _ = tokio::time::timeout(Duration::from_secs(15), child.wait()).await;
+    let prof_owned = prof_dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || checkpoint_cookies_wal(&prof_owned)).await;
+    session_res
+}
+
+/// 在每批下载开始前（或 Cookie 轮换失效时）通过 Firefox 重新打开一次 YouTube 以刷新会话 Cookie。
+pub async fn refresh_youtube_cookies(
+    selected_profile: Option<&str>,
+    is_default_profile: bool,
+    wait: Duration,
+    cancel: &CancelToken,
+) -> Result<RefreshMode> {
+    let exe = find_firefox_exe().ok_or_else(|| AppError::new("no_firefox", "Firefox is not installed"))?;
+    let non_default = selected_profile.filter(|_| !is_default_profile);
+
+    if is_firefox_running().await {
+        let mut cmd = tokio::process::Command::new(&exe);
+        if let Some(p) = non_default {
+            cmd.arg("-profile").arg(p);
+        }
+        cmd.arg("--url-background")
+            .arg(YOUTUBE_REFRESH_URL)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        hide_window(&mut cmd);
+        cmd.spawn()
+            .map_err(|e| AppError::new("spawn", format!("failed to open Firefox background tab: {e}")))?;
+        sleep_cancellable(wait, cancel).await?;
+        Ok(RefreshMode::BackgroundTab)
+    } else {
+        let profiles = list_profiles();
+        let prof_dir = pick_profile(selected_profile, &profiles)
+            .ok_or_else(|| AppError::new("no_profile", "no Firefox profile found"))?;
+        headless_marionette_refresh(&exe, Path::new(&prof_dir), non_default, wait, cancel).await?;
+        Ok(RefreshMode::MinimizedCycle)
+    }
 }
 
 #[cfg(test)]

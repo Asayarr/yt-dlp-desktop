@@ -192,23 +192,72 @@ export function SettingsPage() {
         </label>
 
         {draft.use_cookies && (
-          <div className="field">
-            <label>{t("settings.profileLabel")}</label>
-            <select
-              className="select"
-              value={draft.firefox_profile ?? ""}
-              onChange={(e) =>
-                setDraft({ ...draft, firefox_profile: e.target.value ? e.target.value : null })
-              }
-            >
-              <option value="">{t("settings.profileAuto")}</option>
-              {firefox?.profiles.map((p) => (
-                <option key={p.path} value={p.path}>
-                  {p.name} — {p.path}
-                </option>
-              ))}
-            </select>
-          </div>
+          <>
+            <label className="row" style={{ cursor: "pointer", marginBottom: 12 }}>
+              <input
+                type="checkbox"
+                checked={draft.cookie_batch_refresh}
+                onChange={(e) =>
+                  setDraft({ ...draft, cookie_batch_refresh: e.target.checked })
+                }
+              />
+              <span>{t("settings.batchRefresh")}</span>
+            </label>
+
+            {draft.cookie_batch_refresh && (
+              <div className="row" style={{ gap: 24, marginBottom: 6 }}>
+                <div className="field">
+                  <label>{t("settings.batchSize")}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    className="input"
+                    style={{ width: 110 }}
+                    value={draft.cookie_batch_size}
+                    onChange={(e) =>
+                      setDraft({ ...draft, cookie_batch_size: Number(e.target.value) || 3 })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>{t("settings.refreshWait")}</label>
+                  <input
+                    type="number"
+                    min={4}
+                    max={25}
+                    className="input"
+                    style={{ width: 110 }}
+                    value={draft.cookie_refresh_wait_secs}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        cookie_refresh_wait_secs: Number(e.target.value) || 8,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="field">
+              <label>{t("settings.profileLabel")}</label>
+              <select
+                className="select"
+                value={draft.firefox_profile ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, firefox_profile: e.target.value ? e.target.value : null })
+                }
+              >
+                <option value="">{t("settings.profileAuto")}</option>
+                {firefox?.profiles.map((p) => (
+                  <option key={p.path} value={p.path}>
+                    {p.name} — {p.path}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
         )}
       </div>
 

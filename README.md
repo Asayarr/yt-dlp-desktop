@@ -20,9 +20,13 @@ A lightweight Windows desktop GUI (`.exe`) built on top of the official [yt-dlp]
   - Automatic source fallback & HTTP `Range` resume on timeout, truncation, or mirror failure.
   - **Strict integrity check**: binaries downloaded through third-party mirrors are verified against **official SHA-256 checksums** before installation.
 - **Real `n`-Challenge Self-Test**: verifies end-to-end extraction against a real YouTube clip and confirms >360p streams are available.
-- **Parse, Format Picker & Download Queue**:
-  - Paste URL -> inspect title, uploader, duration, and available resolutions (`2160p`/`1440p`/`1080p`...) or audio-only formats.
-  - Configurable concurrency (1–6), real-time progress/speed/ETA, cancel (process-tree kill), retry, and actionable error classification with one-click repair shortcuts.
+- **Anti-Rotation Cookie Batch Guard (v0.2.0)**:
+  - YouTube rotates session cookies after consecutive requests, quickly invalidating static `yt-dlp` snapshots with `"cookies are no longer valid"` / `HTTP 403` / bot checks.
+  - By default, when Firefox cookies are enabled, the queue runs **serially in batches of 3** (configurable) and **automatically reopens YouTube in Firefox before each batch** (minimized & gracefully closed via `WM_CLOSE` when Firefox was idle, or in a background tab `--url-background` when Firefox is already running) to keep `cookies.sqlite` fresh.
+  - **Auto Self-Healing**: if a download still hits rotated cookies / `403` / bot check mid-batch, the queue automatically triggers a Firefox cookie refresh and retries the task once.
+- **Parse, Batch URLs, Playlist Expansion & Queue**:
+  - Paste a single URL, **multiple URLs (one per line)**, or **expand a YouTube playlist** (`--flat-playlist`) to select and enqueue episodes in bulk.
+  - Configurable concurrency, real-time progress/speed/ETA, cancel (process-tree kill), retry, and actionable error classification with one-click repair shortcuts.
 - **Bilingual UI**: Simplified Chinese (`zh-CN`, default) & English (`en`), with automatic light/dark theme support.
 
 ---
@@ -34,10 +38,10 @@ A lightweight Windows desktop GUI (`.exe`) built on top of the official [yt-dlp]
 
 ---
 
-## Cookie Privacy & Account Safety
+## Cookie Privacy & Anti-Ban Best Practices
 
 - **Privacy**: `yt-dlp-desktop` only inspects cookie **names and expiration timestamps** (`SELECT name, expiry`) on a temporary read-only copy of Firefox's `cookies.sqlite` to check whether a login session exists. It **never** reads, logs, stores, or uploads cookie values.
-- **Account Risk Warning**: Google/YouTube may rate-limit or restrict accounts used for automated `yt-dlp` traffic. Using a **secondary / throwaway Google account** in Firefox is strongly recommended. You can disable cookies anytime in **Settings**.
+- **Why Batch-of-3 Refresh Matters**: YouTube actively rotates session cookies during consecutive requests. Keeping **one fixed, stable secondary account** signed into Firefox and letting the app refresh YouTube every **3 downloads** avoids stale-cookie `403` errors—whereas **switching Google accounts frequently** on the same environment/IP is much more likely to trigger Google's anomaly detection. You can adjust batch size or disable cookies anytime in **Settings**.
 
 ---
 
@@ -65,7 +69,7 @@ npm run tauri build
 
 Release artifacts are generated under:
 - Portable executable: `src-tauri/target/release/yt-dlp-desktop.exe`
-- NSIS installer: `src-tauri/target/release/bundle/nsis/yt-dlp-desktop_0.1.0_x64-setup.exe`
+- NSIS installer: `src-tauri/target/release/bundle/nsis/yt-dlp-desktop_0.2.0_x64-setup.exe`
 
 ---
 

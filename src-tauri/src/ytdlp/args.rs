@@ -63,6 +63,7 @@ pub fn validate_url(raw: &str) -> Result<String> {
 pub fn common_args(env: &RunEnv, cookies: Option<&CookieSpec>) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "--ignore-config".into(), // 不受用户已有 yt-dlp 配置影响，行为可复现
+        "--no-cache-dir".into(),  // 避免旧会话缓存导致刷新 Cookie 后仍报 403
         "--no-colors".into(),
         "--encoding".into(),
         "utf-8".into(),
@@ -96,6 +97,14 @@ pub fn info_args(env: &RunEnv, cookies: Option<&CookieSpec>, url: &str) -> Resul
     let url = validate_url(url)?;
     let mut a = common_args(env, cookies);
     a.extend(["-J".into(), "--no-playlist".into(), "--".into(), url]);
+    Ok(a)
+}
+
+/// 快速展开播放列表：`--flat-playlist -J`（只取条目列表，不逐条请求详情，省时且不额外消耗 Cookie 轮换次数）
+pub fn playlist_args(env: &RunEnv, cookies: Option<&CookieSpec>, url: &str) -> Result<Vec<String>> {
+    let url = validate_url(url)?;
+    let mut a = common_args(env, cookies);
+    a.extend(["--flat-playlist".into(), "-J".into(), "--".into(), url]);
     Ok(a)
 }
 

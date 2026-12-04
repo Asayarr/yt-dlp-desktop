@@ -12,6 +12,9 @@ export interface Settings {
   concurrency: number;
   proxy: ProxyConfig;
   use_cookies: boolean;
+  cookie_batch_refresh: boolean;
+  cookie_batch_size: number;
+  cookie_refresh_wait_secs: number;
   firefox_profile: string | null;
   js_runtime: JsRuntimePref;
   github_proxies: string[];
@@ -74,6 +77,8 @@ export interface FirefoxStatus {
   error: string | null;
 }
 
+export type RefreshMode = "minimized_cycle" | "background_tab";
+
 export interface InfoResult {
   id: string;
   title: string;
@@ -89,7 +94,26 @@ export interface InfoResult {
   suspicious_n: boolean;
 }
 
-export type TaskState = "queued" | "running" | "processing" | "done" | "failed" | "cancelled";
+export interface PlaylistEntry {
+  id: string;
+  title: string;
+  url: string;
+  duration: number | null;
+}
+
+export interface PlaylistResult {
+  title: string;
+  entries: PlaylistEntry[];
+}
+
+export type TaskState =
+  | "queued"
+  | "refreshing_cookies"
+  | "running"
+  | "processing"
+  | "done"
+  | "failed"
+  | "cancelled";
 
 export interface TaskView {
   id: number;
@@ -106,6 +130,7 @@ export interface TaskView {
   filepath: string | null;
   error_kind: string | null;
   error: string | null;
+  auto_retried: boolean;
 }
 
 export interface EnqueueArgs {

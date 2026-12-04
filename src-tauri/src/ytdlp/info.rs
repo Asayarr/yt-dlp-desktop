@@ -21,6 +21,67 @@ pub struct InfoResult {
     pub suspicious_n: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub duration: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaylistResult {
+    pub title: String,
+    pub entries: Vec<PlaylistEntry>,
+}
+
+/// 解析 `yt-dlp --flat-playlist -J` 输出（若传入的是单视频 JSON，也会退化为单条目的列表）。
+pub fn parse_playlist(json: &str) -> Result<PlaylistResult> {
+    let v: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| AppError::new("bad_info", format!("cannot parse playlist output: {e}")))?;
+    let s_of = |obj: &serde_json::Value, k: &str| obj.get(k).and_then(|x| x.as_str()).map(|x| x.to_string());
+    let title = s_of(&v, "title").unwrap_or_else(|| "Playlist".into());
+
+    let mut entries = Vec::new();
+    if let Some(arr) = v.get("entries").and_then(|e| e.as_array()) {
+        for item in arr {
+            if item.is_null() {
+                continue;
+            }
+            let id = s_of(item, "id").unwrap_or_default();
+            let raw_url = s_of(item, "url").or_else(|| s_of(item, "webpage_url"));
+            let url = match raw_url {
+                Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
+                _ if !id.is_empty() => format!("https://www.youtube.com/watch?v={id}"),
+                _ => continue,
+            };
+            let item_title = s_of(item, "title").unwrap_or_else(|| id.clone());
+            // 跳过明显的已删除/私享占位条目
+            if item_title == "[Deleted video]" || item_title == "[Private video]" {
+                continue;
+            }
+            entries.push(PlaylistEntry {
+                id,
+                title: item_title,
+                url,
+                duration: item.get("duration").and_then(|x| x.as_f64()),
+            });
+        }
+    } else if let Some(u) = s_of(&v, "webpage_url").or_else(|| s_of(&v, "original_url")) {
+        entries.push(PlaylistEntry {
+            id: s_of(&v, "id").unwrap_or_default(),
+            title: title.clone(),
+            url: u,
+            duration: v.get("duration").and_then(|x| x.as_f64()),
+        });
+    }
+
+    if entries.is_empty() {
+        return Err(AppError::new("empty_playlist", "no playable entries found in playlist"));
+    }
+    Ok(PlaylistResult { title, entries })
+}
+
 pub fn parse_info(json: &str) -> Result<InfoResult> {
     let v: serde_json::Value = serde_json::from_str(json)
         .map_err(|e| AppError::new("bad_info", format!("cannot parse yt-dlp output: {e}")))?;
@@ -118,5 +179,22 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert_eq!(parse_info("not json").unwrap_err().code, "bad_info");
+    }
+
+    #[test]
+    fn parses_flat_playlist_and_filters_deleted() {
+        let j = serde_json::json!({
+            "title": "My Course",
+            "entries": [
+                {"id": "v1", "title": "Ep 1", "url": "https://www.youtube.com/watch?v=v1", "duration": 60.0},
+                {"id": "v2", "title": "Ep 2", "duration": 95.0},
+                {"id": "v3", "title": "[Private video]", "url": "https://www.youtube.com/watch?v=v3"}
+            ]
+        })
+        .to_string();
+        let pl = parse_playlist(&j).unwrap();
+        assert_eq!(pl.title, "My Course");
+        assert_eq!(pl.entries.len(), 2);
+        assert_eq!(pl.entries[1].url, "https://www.youtube.com/watch?v=v2");
     }
 }
